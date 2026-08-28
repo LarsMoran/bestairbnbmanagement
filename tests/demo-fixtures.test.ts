@@ -24,6 +24,16 @@ describe("demo fixtures", () => {
     expect(incomplete.analysis.extracted.missingFields).toContain("postalCode");
   });
 
+  it("models the same phone on a separate email, thread, and property", () => {
+    const original = buildDemoFixture("in-zone", "original", "leads@example.com");
+    const related = buildDemoFixture("related-owner", "related", "leads@example.com");
+
+    expect(related.rawMessage.threadId).not.toBe(original.rawMessage.threadId);
+    expect(related.analysis.extracted.contactPhone).toBe(original.analysis.extracted.contactPhone);
+    expect(related.analysis.extracted.contactEmail).not.toBe(original.analysis.extracted.contactEmail);
+    expect(related.analysis.extracted.propertyAddress).not.toBe(original.analysis.extracted.propertyAddress);
+  });
+
   it("builds proposal highlights from dynamic service descriptions", () => {
     const copy = buildDemoShowcaseCopy("1440 Laurel Way", ["Guest support", "Turnover coordination"]);
 

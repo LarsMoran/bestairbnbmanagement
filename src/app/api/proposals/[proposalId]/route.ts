@@ -6,7 +6,7 @@ import {
   editAndSyncProposal,
   getProposalForReview,
   ProposalNotFoundError,
-} from "@/services/proposal-generation";
+} from "@/services/proposal-generation.server";
 
 const paramsSchema = z.object({ proposalId: z.uuid() });
 const editSchema = z.object({

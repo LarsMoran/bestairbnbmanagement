@@ -1,4 +1,9 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import {
+  findLeadCrossReferences,
+  normalizeContactEmail,
+  normalizeContactPhone,
+} from "@/domain/lead-cross-reference";
 import { lifecycleAfterZoneResolution } from "@/domain/zone-matching";
 import { getDb } from "@/lib/db/client";
 import {
@@ -289,64 +294,37 @@ export async function persistAnalyzedMessage(
       .orderBy(desc(leads.updatedAt))
       .limit(1);
 
-    const [emailLead] =
-      !linkedLead && !threadLead && extracted.contactEmail
-        ? await tx
-            .select({
-              id: leads.id,
-              contactName: leads.contactName,
-              contactEmail: leads.contactEmail,
-              contactPhone: leads.contactPhone,
-              propertyId: leads.propertyId,
-              zoneId: leads.zoneId,
-              status: leads.status,
-              coldReason: leads.coldReason,
-            })
-            .from(leads)
-            .where(eq(leads.contactEmail, extracted.contactEmail))
-            .orderBy(desc(leads.updatedAt))
-            .limit(1)
-        : [];
+    const crossReferenceConditions: SQL[] = [];
+    const normalizedEmail = normalizeContactEmail(extracted.contactEmail);
+    const normalizedPhone = normalizeContactPhone(extracted.contactPhone);
+    if (normalizedEmail) {
+      crossReferenceConditions.push(sql`lower(${leads.contactEmail}) = ${normalizedEmail}`);
+    }
+    if (normalizedPhone) {
+      crossReferenceConditions.push(
+        sql`regexp_replace(coalesce(${leads.contactPhone}, ''), '[^0-9]', '', 'g') = ${normalizedPhone}`,
+      );
+    }
+    if (propertyId) crossReferenceConditions.push(eq(leads.propertyId, propertyId));
 
-    const [phoneLead] =
-      !linkedLead && !threadLead && !emailLead && extracted.contactPhone
-        ? await tx
-            .select({
-              id: leads.id,
-              contactName: leads.contactName,
-              contactEmail: leads.contactEmail,
-              contactPhone: leads.contactPhone,
-              propertyId: leads.propertyId,
-              zoneId: leads.zoneId,
-              status: leads.status,
-              coldReason: leads.coldReason,
-            })
-            .from(leads)
-            .where(eq(leads.contactPhone, extracted.contactPhone))
-            .orderBy(desc(leads.updatedAt))
-            .limit(1)
-        : [];
+    const crossReferenceCondition = or(...crossReferenceConditions);
+    const relatedCandidates = crossReferenceCondition
+      ? await tx
+          .select({
+            id: leads.id,
+            contactEmail: leads.contactEmail,
+            contactPhone: leads.contactPhone,
+            propertyId: leads.propertyId,
+          })
+          .from(leads)
+          .where(crossReferenceCondition)
+          .orderBy(desc(leads.updatedAt))
+          .limit(50)
+      : [];
 
-    const [propertyLead] =
-      !linkedLead && !threadLead && !emailLead && !phoneLead && propertyId
-        ? await tx
-            .select({
-              id: leads.id,
-              contactName: leads.contactName,
-              contactEmail: leads.contactEmail,
-              contactPhone: leads.contactPhone,
-              propertyId: leads.propertyId,
-              zoneId: leads.zoneId,
-              status: leads.status,
-              coldReason: leads.coldReason,
-            })
-            .from(leads)
-            .where(eq(leads.propertyId, propertyId))
-            .orderBy(desc(leads.updatedAt))
-            .limit(1)
-        : [];
-
-    const existingLead = linkedLead ?? threadLead ?? emailLead ?? phoneLead ?? propertyLead;
+    // A lead represents one Gmail conversation. Identity/property matches in other
+    // conversations are cross-references, not destructive merge keys.
+    const existingLead = linkedLead ?? threadLead;
     let leadId: string;
 
     if (existingLead) {
@@ -397,6 +375,16 @@ export async function persistAnalyzedMessage(
       leadId = createdLead.id;
     }
 
+    const crossReferences = findLeadCrossReferences(
+      {
+        id: leadId,
+        contactEmail: extracted.contactEmail,
+        contactPhone: extracted.contactPhone,
+        propertyId,
+      },
+      relatedCandidates,
+    );
+
     await tx.insert(leadMessages).values({ leadId, gmailMessageId: storedMessage.id }).onConflictDoNothing();
     await tx
       .insert(analysisRuns)
@@ -439,15 +427,19 @@ export async function persistAnalyzedMessage(
           ? "existing-message"
           : threadLead
             ? "thread"
-            : emailLead
-              ? "email"
-              : phoneLead
-                ? "phone"
-                : propertyLead
-                  ? "property"
-                  : "new-lead",
+            : "new-lead",
+        crossReferences,
       },
     });
+
+    if (crossReferences.length > 0) {
+      await tx.insert(auditEvents).values({
+        leadId,
+        actor: "cross-reference",
+        action: "lead.cross_referenced",
+        metadata: { relatedLeads: crossReferences },
+      });
+    }
 
     return { inserted: Boolean(insertedMessage), analyzed: true, leadId };
   });

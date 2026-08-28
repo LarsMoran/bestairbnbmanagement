@@ -19,7 +19,7 @@ import {
   generateAndSyncProposal,
   type ProposalGenerationContext,
   type ProposalSyncResult,
-} from "@/services/proposal-generation";
+} from "@/services/proposal-generation.server";
 
 export type DemoInjectionInput = {
   scenario: DemoScenario;

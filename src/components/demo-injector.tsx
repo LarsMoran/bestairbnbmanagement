@@ -68,6 +68,7 @@ export function DemoInjector() {
             className="mt-1 block rounded-lg border border-[var(--border)] bg-white px-2 py-2 text-sm text-[var(--foreground)]"
           >
             <option value="in-zone">In-zone lead</option>
+            <option value="related-owner">Same phone, different property</option>
             <option value="outside-zone">Outside service area</option>
             <option value="incomplete">Incomplete enquiry</option>
           </select>
@@ -103,7 +104,7 @@ export function DemoInjector() {
         </button>
       </div>
       <p className="mt-2 text-xs text-[var(--muted)]" role="status">
-        {message ?? "Fixtures exercise parsing, consolidation, zone matching, and proposal creation without inbound traffic."}
+        {message ?? "Fixtures exercise parsing, thread identity, cross-references, zone matching, and proposal creation without inbound traffic."}
       </p>
     </div>
   );

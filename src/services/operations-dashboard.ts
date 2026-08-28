@@ -1,4 +1,8 @@
 import { and, count, desc, eq, gte, lte, sql } from "drizzle-orm";
+import {
+  findLeadCrossReferences,
+  type LeadCrossReferenceReason,
+} from "@/domain/lead-cross-reference";
 import { getDb } from "@/lib/db/client";
 import {
   calendarEventLinks,
@@ -16,6 +20,8 @@ export type OperationsLead = {
   id: string;
   contactName: string | null;
   contactEmail: string | null;
+  contactPhone: string | null;
+  propertyId: string | null;
   propertyAddress: string | null;
   zoneName: string | null;
   status: "incoming" | "scheduled" | "warm" | "cold";
@@ -28,6 +34,12 @@ export type OperationsLead = {
   proposalId: string | null;
   appointmentStartsAt: string | null;
   appointmentSummary: string | null;
+  crossReferences: Array<{
+    leadId: string;
+    matchedBy: LeadCrossReferenceReason[];
+    contactEmail: string | null;
+    propertyAddress: string | null;
+  }>;
 };
 
 export type OperationsDashboard = {
@@ -69,6 +81,8 @@ export async function getOperationsDashboard(): Promise<OperationsDashboard> {
       id: leads.id,
       contactName: leads.contactName,
       contactEmail: leads.contactEmail,
+      contactPhone: leads.contactPhone,
+      propertyId: leads.propertyId,
       propertyAddress: properties.displayAddress,
       zoneName: zones.name,
       status: leads.status,
@@ -127,6 +141,16 @@ export async function getOperationsDashboard(): Promise<OperationsDashboard> {
     .leftJoin(zones, eq(zones.id, leads.zoneId))
     .orderBy(desc(leads.updatedAt))
     .limit(25);
+  const crossReferenceCandidatesPromise = database
+    .select({
+      id: leads.id,
+      contactEmail: leads.contactEmail,
+      contactPhone: leads.contactPhone,
+      propertyId: leads.propertyId,
+      propertyAddress: properties.displayAddress,
+    })
+    .from(leads)
+    .leftJoin(properties, eq(properties.id, leads.propertyId));
   const totalsPromise = database.select({ value: count() }).from(leads);
   const mailboxPromise = database
     .select({ lastSyncedAt: mailboxAccounts.lastSyncedAt })
@@ -142,9 +166,18 @@ export async function getOperationsDashboard(): Promise<OperationsDashboard> {
     .from(calendarEventLinks)
     .where(and(gte(calendarEventLinks.startsAt, now), lte(calendarEventLinks.startsAt, weekAhead)));
 
-  const [statusRows, recentRows, totalRows, mailboxRows, failedJobRows, calendarRows] = await Promise.all([
+  const [
+    statusRows,
+    recentRows,
+    crossReferenceCandidates,
+    totalRows,
+    mailboxRows,
+    failedJobRows,
+    calendarRows,
+  ] = await Promise.all([
     statusCountsPromise,
     recentLeadsPromise,
+    crossReferenceCandidatesPromise,
     totalsPromise,
     mailboxPromise,
     failedJobsPromise,
@@ -160,11 +193,23 @@ export async function getOperationsDashboard(): Promise<OperationsDashboard> {
     lastSyncedAt: mailboxRows[0]?.lastSyncedAt?.toISOString() ?? null,
     failedJobsLast24Hours: Number(failedJobRows[0]?.value ?? 0),
     upcomingCalendarEvents: Number(calendarRows[0]?.value ?? 0),
-    leads: recentRows.map((row) => ({
-      ...row,
-      messageCount: Number(row.messageCount),
-      lastMessageAt: toIsoString(row.lastMessageAt),
-      appointmentStartsAt: toIsoString(row.appointmentStartsAt),
-    })),
+    leads: recentRows.map((row) => {
+      const relatedLeads = findLeadCrossReferences(row, crossReferenceCandidates).map((reference) => {
+        const candidate = crossReferenceCandidates.find(({ id }) => id === reference.leadId);
+        return {
+          ...reference,
+          contactEmail: candidate?.contactEmail ?? null,
+          propertyAddress: candidate?.propertyAddress ?? null,
+        };
+      });
+
+      return {
+        ...row,
+        messageCount: Number(row.messageCount),
+        lastMessageAt: toIsoString(row.lastMessageAt),
+        appointmentStartsAt: toIsoString(row.appointmentStartsAt),
+        crossReferences: relatedLeads,
+      };
+    }),
   };
 }

@@ -4,7 +4,7 @@ import type { ShowcaseCopy } from "@/domain/proposal";
 import type { ExtractedLead } from "@/lib/integrations/anthropic/client";
 import type { LeadAnalysisResult } from "@/services/lead-analysis";
 
-export const demoScenarios = ["in-zone", "outside-zone", "incomplete"] as const;
+export const demoScenarios = ["in-zone", "related-owner", "outside-zone", "incomplete"] as const;
 export type DemoScenario = (typeof demoScenarios)[number];
 export type DemoDelivery = "local" | "gmail";
 
@@ -39,6 +39,32 @@ Olivia Carter
       propertyType: "House",
       bedrooms: 3,
       notes: ["The property is furnished.", "The owner would like to start hosting next month."],
+      missingFields: [],
+      confidence: 0.99,
+    },
+  },
+  "related-owner": {
+    senderName: "Olivia Carter",
+    senderEmail: "olivia.secondhome@example.com",
+    subject: "Management for my second Beverly Hills property",
+    body: `Hello,
+
+I would also like a management proposal for my two-bedroom property at
+701 North Canon Drive, Beverly Hills, CA 90210. This is a separate property
+from my other enquiry and I am writing from a different email account.
+
+Best,
+Olivia Carter
++1 310 555 0142`,
+    extracted: {
+      contactName: "Olivia Carter",
+      contactEmail: "olivia.secondhome@example.com",
+      contactPhone: "+1 310 555 0142",
+      propertyAddress: "701 North Canon Drive, Beverly Hills, CA 90210",
+      postalCode: "90210",
+      propertyType: "House",
+      bedrooms: 2,
+      notes: ["This is a separate property from the owner's other enquiry."],
       missingFields: [],
       confidence: 0.99,
     },

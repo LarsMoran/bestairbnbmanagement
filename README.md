@@ -13,7 +13,7 @@ A production-shaped starter for the Foundency Dev Team Lead take-home. The repos
 - Provider-switchable structured lead extraction with prompt/model/token audit metadata
 - AES-GCM helpers for encrypting OAuth refresh tokens
 - Cron-protected Gmail sync route and standalone polling worker
-- Transactional message deduplication, lead consolidation, zone matching, audit events, and sync job tracking
+- Transactional message deduplication, Gmail-thread lead identity, contact/property cross-references, zone matching, audit events, and sync job tracking
 - Operator-controlled lifecycle transitions with server-side validation and audit history
 - Operator-confirmed Google Calendar appointment creation and rescheduling
 - Deterministic demo fixtures for in-zone, outside-zone, incomplete, and replay/idempotency paths
@@ -175,7 +175,7 @@ For a worker-driven demo, run this in a second terminal:
 pnpm worker
 ```
 
-Each Gmail provider message is stored once. The selected AI provider extracts contact and property fields using a Zod-backed structured output. Messages in the same Gmail thread are attached to the same lead; extracted email, phone, and property are fallback consolidation keys. The extracted postal code is matched deterministically against active `zone_postal_codes`: a match assigns the zone, an unmatched known code marks the lead `cold` with `outside_service_area`, and a missing code remains unassigned for review. Existing analyzed leads are backfilled during Gmail sync. Every AI call is recorded in `analysis_runs` with provider, requested/resolved model, prompt version, input hash, output, and token usage.
+Each Gmail provider message is stored once. The selected AI provider extracts contact and property fields using a Zod-backed structured output. Only an existing message link or the same Gmail thread attaches a message to an existing lead. Matching email, phone, or property values create visible, audited cross-references between distinct leads; they never merge opportunities by themselves. This is important when one owner, agent, or property manager represents several properties. The extracted postal code is matched deterministically against active `zone_postal_codes`: a match assigns the zone, an unmatched known code marks the lead `cold` with `outside_service_area`, and a missing code remains unassigned for review. Existing analyzed leads are backfilled during Gmail sync. Every AI call is recorded in `analysis_runs` with provider, requested/resolved model, prompt version, input hash, output, and token usage.
 
 For an eligible in-zone lead, the sync loads active services through `zone_services`, asks the selected AI provider for structured plain-text proposal copy, renders that copy through an application-owned escaped HTML template, and creates or replaces a Gmail draft. Gmail keeps the draft ID stable when its MIME message is replaced. Open `/ops` and choose **Review draft** to inspect the rendered email, edit its subject or text, and update the Gmail draft. Operator-edited proposals are never overwritten by later automatic syncs.
 
@@ -185,7 +185,8 @@ Use **Schedule appointment** in `/ops` only after a time has been agreed with th
 
 Keep `DEMO_MODE=true`, open `/ops`, and use the **Demo scenario** panel:
 
-- **In-zone lead** exercises parsing, consolidation, `90210` zone matching, dynamic services, and proposal creation.
+- **In-zone lead** exercises parsing, same-thread association, `90210` zone matching, dynamic services, and proposal creation.
+- **Same phone, different property** uses a separate Gmail thread, email, and address with the first fixture's phone number; it must create a second lead and expose a phone cross-reference instead of merging.
 - **Outside service area** uses `10001` and verifies the automatic transition to `cold`.
 - **Incomplete enquiry** verifies that missing property/postal data stays `incoming` and unassigned for review.
 - **Replay last** submits the same provider message ID and proves idempotency without creating a second lead.
@@ -233,9 +234,9 @@ e2e/                           Browser smoke tests
 ```text
 Gmail inbox
   -> idempotent raw-message persistence
-  -> deterministic lead consolidation
+  -> same-message / same-Gmail-thread lead association
   -> structured AI extraction
-  -> property cross-reference
+  -> contact and property cross-references (without automatic merge)
   -> deterministic zone filtering
   -> services loaded from PostgreSQL
   -> showcase proposal generation
@@ -248,7 +249,7 @@ Operators can move leads through valid lifecycle transitions from `/ops`. Every 
 
 ## Completion status
 
-Completed: role-based workspace authentication, OAuth persistence, MIME parsing, idempotent Gmail persistence, OpenRouter/native-Claude structured extraction, property creation, consolidation, postal-code zone matching/backfill, dynamic zone services, showcase generation, Gmail draft synchronization/editing, operator lifecycle management, Google Calendar scheduling/rescheduling, deterministic no-traffic fixtures, live dashboards, audit events, and sync job/error tracking.
+Completed: role-based workspace authentication, OAuth persistence, MIME parsing, idempotent Gmail persistence, OpenRouter/native-Claude structured extraction, property creation, Gmail-thread lead association, non-destructive contact/property cross-references, postal-code zone matching/backfill, dynamic zone services, showcase generation, Gmail draft synchronization/editing, operator lifecycle management, Google Calendar scheduling/rescheduling, deterministic no-traffic fixtures, live dashboards, audit events, and sync job/error tracking.
 
 ## Component breakdown and reuse
 
@@ -258,7 +259,7 @@ Completed: role-based workspace authentication, OAuth persistence, MIME parsing,
 | `src/lib/integrations/anthropic` | Anthropic SDK plus OpenRouter/native provider selection | Provider switch is environment-only |
 | `src/lib/auth` and `src/proxy.ts` | Signed sessions, login credentials, page/API role checks, and early redirects | Authentication can be replaced without changing lead workflows |
 | `src/domain` | Pure lifecycle, zone, appointment, proposal rendering, and demo-fixture rules | Unit-testable without Next.js, PostgreSQL, or provider credentials |
-| `src/services` | Ingestion, consolidation, proposal, scheduling, and dashboard use cases | Coordinates gateways and database transactions |
+| `src/services` | Ingestion, thread association, cross-reference, proposal, scheduling, and dashboard use cases | Coordinates gateways and database transactions |
 | `src/lib/db` | Drizzle schema and PostgreSQL connection | Storage details stay behind service-level DTOs |
 | `src/components` | Operator controls, proposal review, appointment scheduling, demo injection, and shared tables | `/ops` and `/monitor` share presentation while mutations remain opt-in |
 | `src/worker` and `/api/jobs/gmail-sync` | Polling entry points | The same sync use case works from a process or cron invocation |
@@ -273,6 +274,7 @@ The most reusable pieces are the Google gateways, structured-AI client, pure dom
 - **AI for extraction/copy, code for business decisions:** reduces hallucination risk for deduplication, lifecycle, and zone eligibility. It requires maintaining schemas and prompt versions.
 - **Gmail drafts, never automatic send:** preserves human approval and limits external side effects. It intentionally stops short of a fully automated sales agent.
 - **Calendar write before lifecycle write:** avoids a false `scheduled` state when Google fails. Cross-system atomicity is still eventual; production should reconcile stored event links against Calendar.
+- **Cross-reference instead of automatic identity merge:** shared contact or property signals stay visible without combining separate opportunities. This avoids destructive false positives, but it can show duplicate-looking leads and leaves any true merge to an explicit future operator workflow.
 - **Simple address normalization:** exact normalized strings provide a useful cross-reference baseline. Production should use postal-address parsing/geocoding and an explicit merge-review flow.
 
 ## Known limitations and production hardening
@@ -284,7 +286,7 @@ The implementation deliberately optimizes for a reliable single-instance demo. T
 - **The `jobs` table is an execution log, not yet a durable queue:** failed runs record attempts, errors, and a future `runAfter`, but no worker claims and retries those rows as independent jobs. Durable retries, dead-letter handling, ownership leases, and bounded attempt transitions remain production work.
 - **AI currently runs before raw-message persistence:** the sync downloads and parses a Gmail message, calls the model, and only then persists the message, lead, and analysis in one database transaction. The Gmail history cursor advances only after a failure-free run, so ordinary model failures are retried, but they cause repeated downloads/model calls and do not create a local backlog row. A production pipeline should first persist the provider payload idempotently as `queued`, then analyze it asynchronously.
 - **External side effects are not transactionally atomic:** PostgreSQL transactions cannot include Gmail or Google Calendar. A process can fail after Google creates a draft/event but before its provider id is committed locally. Stable Calendar event ids and draft updates reduce duplicates, but an outbox/saga plus reconciliation jobs is required for robust recovery.
-- **Lead consolidation is heuristic:** Gmail thread, email, phone, and normalized property address are used as identity signals. A property manager, agent, or owner may reuse one email/phone for several properties, so this can merge distinct opportunities. A production model should separate `Contact`, `Opportunity`, and `Property` and support an operator merge/split review flow.
+- **The lead model still combines contact and opportunity fields:** Gmail thread is the only automatic opportunity association key; email, phone, and property merely cross-reference separate leads. This prevents shared contact details from merging different enquiries, but a production model should still separate `Contact`, `Opportunity`, and `Property` and support an operator-reviewed merge/split workflow.
 - **Database constraints do not cover every concurrency invariant:** provider message and analysis ids have useful uniqueness constraints, but normalized property addresses, one-current-proposal-per-lead, and one-current-calendar-link-per-lead are largely enforced by application flow. Stronger unique/partial indexes, upserts, and row-level locking are needed under concurrent workers.
 - **Address and zone matching are intentionally simple:** lower-cased address strings and exact postal-code mappings are deterministic for the demo but do not handle address aliases, unit formatting, missing/incorrect postal codes, international formats, or polygon boundaries. Canonical address parsing, geocoding, and optionally PostGIS are the natural next step.
 - **Retry policy is coarse:** transient retries currently use a short exponential delay but do not classify authentication, validation, rate-limit, timeout, and provider failures separately. Production should retry only eligible errors, honor provider retry headers, add jitter/timeouts, and use circuit breaking where appropriate.
@@ -297,7 +299,7 @@ The implementation deliberately optimizes for a reliable single-instance demo. T
 
 Automated coverage:
 
-- unit tests for signed sessions, credential/role checks, MIME parsing, OAuth state, AI provider selection, structured lead input, consolidation rules, zone/lifecycle behavior, proposal escaping, appointment validation, and demo fixtures;
+- unit tests for signed sessions, credential/role checks, MIME parsing, OAuth state, AI provider selection, structured lead input, same-thread association/cross-reference rules, zone/lifecycle behavior, proposal escaping, appointment validation, and demo fixtures;
 - demo workflow tests for in-zone injection, outside-zone handling, dynamic proposal generation, and idempotent replay;
 - Playwright smoke coverage for `/ops`, `/monitor`, and the demo injector interaction;
 - `pnpm check` as the lint, TypeScript, and unit-test quality gate;

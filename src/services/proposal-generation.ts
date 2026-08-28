@@ -1,5 +1,3 @@
-import "server-only";
-
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import {
   normalizeEmailSubject,

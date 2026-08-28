@@ -106,7 +106,25 @@ export function LeadTable({ leads, showSync = true, readOnly = false }: LeadTabl
                     {lead.latestSubject ?? lead.contactEmail ?? "No subject"}
                   </p>
                 </td>
-                <td className="px-5 py-4">{lead.propertyAddress ?? "Pending analysis"}</td>
+                <td className="px-5 py-4">
+                  <p>{lead.propertyAddress ?? "Pending analysis"}</p>
+                  {lead.crossReferences.length > 0 ? (
+                    <details className="mt-2 max-w-64 text-xs text-[var(--muted)]">
+                      <summary className="cursor-pointer font-medium text-[var(--brand)]">
+                        {lead.crossReferences.length} related lead
+                        {lead.crossReferences.length === 1 ? "" : "s"}
+                      </summary>
+                      <ul className="mt-2 space-y-2">
+                        {lead.crossReferences.map((reference) => (
+                          <li key={reference.leadId}>
+                            <p>{reference.propertyAddress ?? reference.contactEmail ?? "Unknown lead"}</p>
+                            <p>Matched by {reference.matchedBy.join(", ")}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
+                </td>
                 <td className="px-5 py-4 text-[var(--muted)]">{lead.zoneName ?? "Unassigned"}</td>
                 <td className="px-5 py-4">
                   {readOnly ? (
