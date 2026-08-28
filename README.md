@@ -199,10 +199,10 @@ Keep `DEMO_MODE=true`, open `/ops`, and use the **Demo scenario** panel:
 | --- | --- |
 | `pnpm dev` | Start the web application |
 | `pnpm worker` | Start the Gmail polling worker |
-| `pnpm check` | Run lint, typecheck, and unit tests |
+| `pnpm check` | Run lint, typecheck, unit tests, and the offline scorer/dataset self-test |
 | `pnpm build` | Create a production build |
 | `pnpm test:e2e` | Run the Playwright smoke test |
-| `pnpm eval` | Validate eval datasets/scorers offline without provider calls |
+| `pnpm eval:selftest` | Check scorer/dataset consistency on golden fixtures; no model is evaluated |
 | `pnpm eval:live` | Run extraction and proposal quality gates against the configured AI provider |
 | `pnpm eval:compare -- --baseline ... --candidate ...` | Detect metric regression between two saved reports |
 | `pnpm db:generate` | Generate SQL migrations from the Drizzle schema |
@@ -302,10 +302,10 @@ Automated coverage:
 - unit tests for signed sessions, credential/role checks, MIME parsing, OAuth state, AI provider selection, structured lead input, same-thread association/cross-reference rules, zone/lifecycle behavior, proposal escaping, appointment validation, and demo fixtures;
 - demo workflow tests for in-zone injection, outside-zone handling, dynamic proposal generation, and idempotent replay;
 - Playwright smoke coverage for `/ops`, `/monitor`, and the demo injector interaction;
-- `pnpm check` as the lint, TypeScript, and unit-test quality gate;
+- `pnpm check` as the lint, TypeScript, unit-test, and offline scorer/dataset consistency gate;
 - `pnpm build` as the production compilation gate.
 
-The dedicated [`evals/`](evals/README.md) harness adds versioned adversarial datasets and model-level gates for field accuracy, hallucinations, missing fields, zone impact, confidence calibration, proposal grounding, unsupported claims, latency, tokens, and estimated cost. Fixture mode runs in normal CI without network usage; live runs preserve provider/model/prompt metadata and can be compared against a prior report.
+The dedicated [`evals/`](evals/README.md) harness adds versioned adversarial datasets and model-level gates for field accuracy, hallucinations, missing fields, zone impact, confidence calibration, proposal grounding, unsupported claims, latency, tokens, and estimated cost. `pnpm eval:selftest` validates only scorer/dataset consistency against golden fixtures; it does not evaluate a model. Live runs preserve provider/model/prompt metadata and can be compared against a prior report.
 
 Manual integration acceptance:
 

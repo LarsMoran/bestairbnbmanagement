@@ -4,14 +4,22 @@ import { getEnv, type AppEnv } from "@/lib/env";
 
 export const extractedLeadSchema = z.object({
   contactName: z.string().nullable().describe("Name of the person making the enquiry"),
-  contactEmail: z.string().email().nullable().describe("Email address to reply to"),
+  contactEmail: z.string().nullable().describe("Email address found in the source email"),
   contactPhone: z.string().nullable().describe("Phone number exactly as provided"),
   propertyAddress: z.string().nullable().describe("Complete property address as written"),
   postalCode: z.string().nullable().describe("Postal or ZIP code"),
   propertyType: z.string().nullable().describe("Property type, for example apartment or house"),
   bedrooms: z.number().int().nonnegative().nullable().describe("Number of bedrooms"),
-  notes: z.array(z.string()).describe("Other relevant facts about the enquiry"),
-  missingFields: z.array(z.string()).describe("Important lead fields absent from the source email"),
+  notes: z.array(z.string().max(300)).max(12).describe("Other relevant facts about the enquiry"),
+  missingFields: z.array(z.enum([
+    "contactName",
+    "contactEmail",
+    "contactPhone",
+    "propertyAddress",
+    "postalCode",
+    "propertyType",
+    "bedrooms",
+  ])).max(7).describe("Important lead fields absent from the source email"),
   confidence: z.number().min(0).max(1).describe("Overall extraction confidence"),
 });
 
@@ -71,6 +79,8 @@ export function getAIClient() {
     apiKey: configuration.apiKey,
     baseURL: configuration.baseURL,
     defaultHeaders: configuration.defaultHeaders,
+    maxRetries: 0,
+    timeout: 60_000,
   });
 
   return { client, configuration };

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { extractedLeadSchema } from "@/lib/integrations/anthropic/client";
 import {
   buildLeadAnalysisInput,
+  normalizeExtractedLead,
   normalizeOpenRouterLeadCandidate,
 } from "@/services/lead-analysis";
 
@@ -78,6 +79,26 @@ describe("Claude lead analysis input", () => {
       bedrooms: 3,
       notes: ["Ready next month"],
       confidence: 0.92,
+    });
+  });
+
+  it("turns an invalid model email into null and marks it missing", () => {
+    const extracted = extractedLeadSchema.parse({
+      contactName: "Owner",
+      contactEmail: "not-an-email",
+      contactPhone: null,
+      propertyAddress: "10 Palm Drive",
+      postalCode: "90210",
+      propertyType: "House",
+      bedrooms: 3,
+      notes: [],
+      missingFields: [],
+      confidence: 0.8,
+    });
+
+    expect(normalizeExtractedLead(extracted)).toMatchObject({
+      contactEmail: null,
+      missingFields: ["contactEmail"],
     });
   });
 });

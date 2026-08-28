@@ -99,6 +99,7 @@ export const leads = pgTable(
     zoneId: uuid("zone_id").references(() => zones.id, { onDelete: "set null" }),
     status: leadStatusEnum("status").default("incoming").notNull(),
     processingStatus: processingStatusEnum("processing_status").default("queued").notNull(),
+    processingAttempts: integer("processing_attempts").default(0).notNull(),
     coldReason: text("cold_reason"),
     analysisConfidence: integer("analysis_confidence"),
     ...timestamps,

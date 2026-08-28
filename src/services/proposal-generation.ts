@@ -1,10 +1,11 @@
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import {
   normalizeEmailSubject,
   renderEditedProposalHtml,
   renderShowcaseProposal,
   type ProposalRenderContext,
 } from "@/domain/proposal";
+import { checkProposalGrounding } from "@/domain/proposal-guardrails";
 import {
   generateProposalCopy,
   SHOWCASE_PROMPT_VERSION,
@@ -21,6 +22,7 @@ import {
   zoneServices,
   zones,
 } from "@/lib/db/schema";
+import { getEnv } from "@/lib/env";
 import { GmailGateway, type DraftInput } from "@/lib/integrations/google/gmail";
 
 export { buildProposalGenerationInput, SHOWCASE_PROMPT_VERSION } from "@/lib/ai/proposal-copy";
@@ -36,6 +38,8 @@ export type ProposalCopyGenerator = (
 ) => ProposalGeneration | Promise<ProposalGeneration>;
 
 type DraftGateway = Pick<GmailGateway, "createDraft" | "updateDraft">;
+
+export const MAX_PROCESSING_ATTEMPTS = 3;
 
 export type ProposalSyncResult =
   | { status: "synced"; proposalId: string; gmailDraftId: string }
@@ -58,6 +62,47 @@ function googleStatus(error: unknown): number | null {
   const candidate = error as { code?: number | string; response?: { status?: number } };
   const status = Number(candidate.code ?? candidate.response?.status);
   return Number.isFinite(status) ? status : null;
+}
+
+function configuredProposalModel() {
+  const env = getEnv();
+  return env.AI_PROVIDER === "openrouter"
+    ? { provider: "openrouter", requestedModel: env.OPENROUTER_MODEL }
+    : { provider: "anthropic", requestedModel: env.ANTHROPIC_MODEL };
+}
+
+async function recordProposalGenerationFailure(leadId: string, error: unknown) {
+  const database = getDb();
+  const [updatedLead] = await database
+    .update(leads)
+    .set({
+      processingAttempts: sql`${leads.processingAttempts} + 1`,
+      processingStatus: sql`case
+        when ${leads.processingAttempts} + 1 >= ${MAX_PROCESSING_ATTEMPTS}
+          then 'failed'::processing_status
+        else ${leads.processingStatus}
+      end`,
+      updatedAt: new Date(),
+    })
+    .where(eq(leads.id, leadId))
+    .returning({
+      attempt: leads.processingAttempts,
+      processingStatus: leads.processingStatus,
+    });
+
+  const model = configuredProposalModel();
+  await database.insert(auditEvents).values({
+    leadId,
+    actor: "ai",
+    action: "ai.call_failed",
+    metadata: {
+      ...model,
+      promptVersion: SHOWCASE_PROMPT_VERSION,
+      attempt: updatedLead?.attempt ?? null,
+      processingStatus: updatedLead?.processingStatus ?? null,
+      error: error instanceof Error ? error.message.slice(0, 1_000) : String(error).slice(0, 1_000),
+    },
+  });
 }
 
 async function loadProposalContext(leadId: string): Promise<ProposalGenerationContext | null> {
@@ -157,7 +202,35 @@ export async function generateAndSyncProposal(
 
   let proposal = existing;
   if (!proposal || options.regenerate || proposal.status === "synced") {
-    const generation = await (options.copyGenerator ?? generateProposalCopy)(context);
+    let generation: ProposalGeneration;
+    try {
+      generation = await (options.copyGenerator ?? generateProposalCopy)(context);
+    } catch (error) {
+      await recordProposalGenerationFailure(leadId, error);
+      throw error;
+    }
+    const grounding = checkProposalGrounding(generation.copy, context);
+    if (!grounding.ok) {
+      await database.transaction(async (tx) => {
+        await tx
+          .update(leads)
+          .set({ processingStatus: "failed", updatedAt: new Date() })
+          .where(eq(leads.id, leadId));
+        await tx.insert(auditEvents).values({
+          leadId,
+          actor: "security",
+          action: "proposal.grounding_rejected",
+          metadata: {
+            violations: grounding.violations,
+            provider: generation.provider,
+            requestedModel: generation.requestedModel,
+            model: generation.model,
+            promptVersion: SHOWCASE_PROMPT_VERSION,
+          },
+        });
+      });
+      return { status: "skipped", reason: "grounding" };
+    }
     const rendered = renderShowcaseProposal(generation.copy, context);
 
     if (proposal) {
@@ -197,6 +270,10 @@ export async function generateAndSyncProposal(
         serviceCount: context.services.length,
       },
     });
+    await database
+      .update(leads)
+      .set({ processingAttempts: 0, updatedAt: new Date() })
+      .where(eq(leads.id, leadId));
   }
 
   if (!proposal) throw new Error("Proposal could not be loaded");
@@ -273,6 +350,7 @@ export async function listProposalCandidateLeadIds(limit = 50): Promise<string[]
     .where(
       and(
         eq(leads.processingStatus, "analyzed"),
+        lt(leads.processingAttempts, MAX_PROCESSING_ATTEMPTS),
         isNotNull(leads.contactEmail),
         isNotNull(leads.propertyId),
         isNotNull(leads.zoneId),

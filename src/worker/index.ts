@@ -13,5 +13,10 @@ async function tick() {
 }
 
 console.info(`Worker started; Gmail sync interval is ${env.GMAIL_SYNC_INTERVAL_MS}ms`);
-void tick();
-setInterval(() => void tick(), env.GMAIL_SYNC_INTERVAL_MS);
+
+async function loop() {
+  await tick();
+  setTimeout(() => void loop(), env.GMAIL_SYNC_INTERVAL_MS);
+}
+
+void loop();

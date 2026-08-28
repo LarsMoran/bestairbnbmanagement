@@ -1,5 +1,18 @@
 import type { ZodType } from "zod";
 
+export class NonRetryableAIError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NonRetryableAIError";
+  }
+}
+
+export function assertAIResponseComplete(stopReason: string | null, outputName: string) {
+  if (stopReason === "max_tokens") {
+    throw new NonRetryableAIError(`AI provider truncated ${outputName} at max_tokens`);
+  }
+}
+
 function balancedJsonCandidateAt(value: string, start: number): string | null {
   const stack: string[] = [];
   let inString = false;

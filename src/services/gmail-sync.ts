@@ -17,6 +17,7 @@ import {
   properties,
 } from "@/lib/db/schema";
 import { integrationReadiness } from "@/lib/env";
+import { NonRetryableAIError } from "@/lib/ai/structured-output";
 import { GmailGateway } from "@/lib/integrations/google/gmail";
 import { parseGmailMessage, type ParsedGmailMessage } from "@/lib/integrations/google/mime";
 import { analyzeLeadMessage, type LeadAnalysisResult } from "@/services/lead-analysis";
@@ -56,7 +57,52 @@ function isExpiredHistoryId(error: unknown): boolean {
   return Number(candidate.code ?? candidate.response?.status) === 404;
 }
 
-async function withTransientRetries<T>(operation: () => Promise<T>, maxAttempts = 3): Promise<T> {
+const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const RETRYABLE_NETWORK_CODES = new Set([
+  "ECONNABORTED",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETDOWN",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "EPIPE",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+function isTransientError(error: unknown): boolean {
+  if (error instanceof NonRetryableAIError) return false;
+  if (!error || typeof error !== "object") return false;
+
+  const candidate = error as {
+    code?: number | string;
+    status?: number;
+    response?: { status?: number };
+    cause?: unknown;
+    name?: string;
+  };
+  const status = Number(candidate.code ?? candidate.response?.status ?? candidate.status);
+  if (RETRYABLE_HTTP_STATUSES.has(status)) return true;
+
+  if (typeof candidate.code === "string" && RETRYABLE_NETWORK_CODES.has(candidate.code)) {
+    return true;
+  }
+
+  if (candidate.name === "APIConnectionError" || candidate.name === "APIConnectionTimeoutError") {
+    return true;
+  }
+
+  return candidate.cause ? isTransientError(candidate.cause) : false;
+}
+
+export async function withTransientRetries<T>(
+  operation: () => Promise<T>,
+  maxAttempts = 3,
+): Promise<T> {
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -64,9 +110,10 @@ async function withTransientRetries<T>(operation: () => Promise<T>, maxAttempts 
       return await operation();
     } catch (error) {
       lastError = error;
-      if (attempt < maxAttempts) {
-        await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** (attempt - 1)));
-      }
+      if (!isTransientError(error) || attempt >= maxAttempts) throw error;
+
+      const delayMs = 250 * 2 ** (attempt - 1) * (0.5 + Math.random() * 0.5);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
 
@@ -134,6 +181,21 @@ function serializablePayload(message: ParsedGmailMessage): Record<string, unknow
   };
 }
 
+export function trustedEnvelopeContact(
+  parsed: Pick<ParsedGmailMessage, "from" | "replyTo">,
+  extractedEmail: string | null | undefined,
+) {
+  const contactEmail = normalizeContactEmail(parsed.replyTo.email ?? parsed.from.email);
+  const modelEmail = normalizeContactEmail(extractedEmail);
+
+  return {
+    contactEmail,
+    mismatch: modelEmail && modelEmail !== contactEmail
+      ? { envelopeEmail: contactEmail, modelEmail }
+      : null,
+  };
+}
+
 export type PersistAnalyzedMessageResult = {
   inserted: boolean;
   analyzed: boolean;
@@ -147,6 +209,7 @@ export async function persistAnalyzedMessage(
 ): Promise<PersistAnalyzedMessageResult> {
   const database = getDb();
   const extracted = analysis.extracted;
+  const trustedContact = trustedEnvelopeContact(parsed, extracted.contactEmail);
   const zoneResolution = await resolveActiveZone(extracted.postalCode);
 
   return database.transaction(async (tx) => {
@@ -156,7 +219,7 @@ export async function persistAnalyzedMessage(
         mailboxAccountId,
         gmailMessageId: parsed.gmailMessageId,
         gmailThreadId: parsed.gmailThreadId,
-        fromAddress: extracted.contactEmail,
+        fromAddress: trustedContact.contactEmail,
         subject: parsed.subject,
         receivedAt: parsed.receivedAt,
         rawPayload: serializablePayload(parsed),
@@ -228,7 +291,7 @@ export async function persistAnalyzedMessage(
 
       await tx
         .update(gmailMessages)
-        .set({ fromAddress: extracted.contactEmail })
+        .set({ fromAddress: trustedContact.contactEmail })
         .where(eq(gmailMessages.id, existingMessage.messageId));
     }
 
@@ -295,7 +358,7 @@ export async function persistAnalyzedMessage(
       .limit(1);
 
     const crossReferenceConditions: SQL[] = [];
-    const normalizedEmail = normalizeContactEmail(extracted.contactEmail);
+    const normalizedEmail = trustedContact.contactEmail;
     const normalizedPhone = normalizeContactPhone(extracted.contactPhone);
     if (normalizedEmail) {
       crossReferenceConditions.push(sql`lower(${leads.contactEmail}) = ${normalizedEmail}`);
@@ -338,7 +401,7 @@ export async function persistAnalyzedMessage(
         .update(leads)
         .set({
           contactName: extracted.contactName ?? existingLead.contactName,
-          contactEmail: extracted.contactEmail ?? existingLead.contactEmail,
+          contactEmail: existingLead.contactEmail ?? trustedContact.contactEmail,
           contactPhone: extracted.contactPhone ?? existingLead.contactPhone,
           propertyId: propertyId ?? existingLead.propertyId,
           zoneId:
@@ -360,7 +423,7 @@ export async function persistAnalyzedMessage(
         .insert(leads)
         .values({
           contactName: extracted.contactName,
-          contactEmail: extracted.contactEmail,
+          contactEmail: trustedContact.contactEmail,
           contactPhone: extracted.contactPhone,
           propertyId,
           zoneId: zoneResolution.kind === "matched" ? zoneResolution.zoneId : null,
@@ -378,7 +441,7 @@ export async function persistAnalyzedMessage(
     const crossReferences = findLeadCrossReferences(
       {
         id: leadId,
-        contactEmail: extracted.contactEmail,
+        contactEmail: trustedContact.contactEmail,
         contactPhone: extracted.contactPhone,
         propertyId,
       },
@@ -431,6 +494,15 @@ export async function persistAnalyzedMessage(
         crossReferences,
       },
     });
+
+    if (trustedContact.mismatch) {
+      await tx.insert(auditEvents).values({
+        leadId,
+        actor: "security",
+        action: "lead.contact_mismatch",
+        metadata: trustedContact.mismatch,
+      });
+    }
 
     if (crossReferences.length > 0) {
       await tx.insert(auditEvents).values({
@@ -509,18 +581,35 @@ export async function runGmailSync(): Promise<GmailSyncResult> {
     let analyzed = 0;
     let duplicates = 0;
     const failures: string[] = [];
+    const blockingFailures: string[] = [];
     const proposalLeads = new Map<string, boolean>();
 
     for (const messageId of [...new Set(messageIds)]) {
-      try {
-        if (await messageAlreadyAnalyzed(account.id, messageId)) {
-          duplicates += 1;
-          continue;
-        }
+      if (await messageAlreadyAnalyzed(account.id, messageId)) {
+        duplicates += 1;
+        continue;
+      }
 
+      let parsed: ParsedGmailMessage;
+      try {
         const rawMessage = await withTransientRetries(() => gmail.getMessage(messageId));
-        const parsed = parseGmailMessage(rawMessage);
-        const analysis = await withTransientRetries(() => analyzeLeadMessage(parsed));
+        parsed = parseGmailMessage(rawMessage);
+      } catch (error) {
+        const failure = `${messageId}: ${errorMessage(error)}`;
+        failures.push(failure);
+        blockingFailures.push(failure);
+        continue;
+      }
+
+      let analysis: LeadAnalysisResult;
+      try {
+        analysis = await withTransientRetries(() => analyzeLeadMessage(parsed));
+      } catch (error) {
+        failures.push(`${messageId}: ${errorMessage(error)}`);
+        continue;
+      }
+
+      try {
         const result = await withTransientRetries(() => persistAnalyzedMessage(account.id, parsed, analysis));
         if (result.inserted) processed += 1;
         if (result.analyzed) {
@@ -530,7 +619,9 @@ export async function runGmailSync(): Promise<GmailSyncResult> {
           duplicates += 1;
         }
       } catch (error) {
-        failures.push(`${messageId}: ${errorMessage(error)}`);
+        const failure = `${messageId}: ${errorMessage(error)}`;
+        failures.push(failure);
+        blockingFailures.push(failure);
       }
     }
 
@@ -556,7 +647,7 @@ export async function runGmailSync(): Promise<GmailSyncResult> {
     await database
       .update(mailboxAccounts)
       .set({
-        ...(failures.length === 0 && nextHistoryId ? { lastHistoryId: nextHistoryId } : {}),
+        ...(blockingFailures.length === 0 && nextHistoryId ? { lastHistoryId: nextHistoryId } : {}),
         lastSyncedAt: now,
         updatedAt: now,
       })
