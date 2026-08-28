@@ -1,0 +1,30 @@
+# dependencies
+/node_modules
+/.pnpm-store
+/.pnp
+.pnp.*
+
+# tests and build output
+/coverage
+/playwright-report
+/test-results
+/evals/results/*.json
+/evals/results/*.md
+/.next
+/out
+next-env.d.ts
+
+# local configuration
+.env
+.env.*
+!.env.example
+
+# logs and editors
+*.log
+*.tsbuildinfo
+.DS_Store
+.idea
+.vscode
+
+# drizzle local artifacts
+/drizzle/meta/_journal.json.tmp

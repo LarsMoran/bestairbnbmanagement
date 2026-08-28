@@ -1,0 +1,10 @@
+{
+  "asOf": "2026-08-27",
+  "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "models": [
+    { "pattern": "haiku-4-5", "inputUsdPerMillion": 1, "outputUsdPerMillion": 5 },
+    { "pattern": "sonnet-4", "inputUsdPerMillion": 3, "outputUsdPerMillion": 15 },
+    { "pattern": "opus-4", "inputUsdPerMillion": 5, "outputUsdPerMillion": 25 },
+    { "pattern": ":free", "inputUsdPerMillion": 0, "outputUsdPerMillion": 0 }
+  ]
+}
